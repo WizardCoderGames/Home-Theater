@@ -1,4 +1,4 @@
-﻿// Theater - a TV-style movie player for Windows. Main window, input routing and playback.
+// Theater - a TV-style movie player for Windows. Main window, input routing and playback.
 
 using System;
 using System.Collections.Generic;
@@ -15,7 +15,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Eric's Home Theater")]
 [assembly: System.Reflection.AssemblyProduct("Eric's Home Theater")]
-[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.8.0.0")]
 [assembly: System.Reflection.AssemblyFileVersion("1.7.0.0")]
 
 namespace Theater
@@ -38,6 +38,8 @@ namespace Theater
             Application.ThreadException += (s, e) => { Log(e.Exception); MessageBox.Show("Something went wrong: " + e.Exception.Message, AppInfo.Name); };
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            var args = Environment.GetCommandLineArgs();
+            if (args.Length >= 3 && args[1] == "--render") { TheaterForm.RenderTest(args[2]); return; }
             string name = "EricsHomeTheater" + (Environment.GetEnvironmentVariable("THEATER_TEST") == "1" ? ".test" : "");
             bool first;
             using (new System.Threading.Mutex(true, name + ".instance", out first))
@@ -85,6 +87,7 @@ namespace Theater
         // Last time someone used the keyboard, mouse or a controller on this PC (not the phone).
         DateTime lastLocalInput = DateTime.MinValue;
         bool mouseSeen;
+        Point mouseAnchor;   // where the pointer was when a controller was last used
         Gamepad pad;
 
         readonly Timer padTimer = new Timer { Interval = 33 };
@@ -166,8 +169,9 @@ namespace Theater
             };
             slow.Tick += (s, e) => SlowTick();
             pad = new Gamepad(LocalAct);
-            // Read controllers only while this app is in front.
-            padTimer.Tick += (s, e) => { var a = Form.ActiveForm; if (a == this || a is PlayerOverlay) pad.Poll(); };
+            pad.ConnectionChanged = OnControllerChanged;
+            // Controllers are always watched (plugged in / unplugged), but their buttons only work while this app is in front.
+            padTimer.Tick += (s, e) => pad.Poll(PadAllowed());
             discTimer.Tick += (s, e) => { PollDiscs(); PollUsb(); };
             Load += (s, e) => ApplyDisplayMode();
             Shown += (s, e) =>
@@ -458,17 +462,77 @@ namespace Theater
         // A controller button: works like the same key on the keyboard.
         // True after a controller button; on-screen hints then show controller buttons instead of keys.
         public bool UsingController { get; private set; }
-        public string OkButton { get { return UsingController ? "A" : "OK"; } }
+        public string OkButton { get { return UsingController ? PadLabel("A") : "OK"; } }
+        /// <summary>How the controller in use names its buttons: "xbox", "ps" (PlayStation), "nintendo" or "generic".</summary>
+        public string PadStyle { get { return pad != null ? pad.Style : "xbox"; } }
+        public string PadLabel(string xbox) { return Gamepad.Label(PadStyle, xbox); }
+
+        // Renames the buttons in a hint spec ("A:Pause|LB~RB:Skip") for the controller in use.
+        public string PadHints(string spec)
+        {
+            var parts = spec.Split('|');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                int c = parts[i].LastIndexOf(':');
+                if (c <= 0) continue;
+                var caps = parts[i].Substring(0, c).Split('~');
+                for (int k = 0; k < caps.Length; k++) caps[k] = PadLabel(caps[k]);
+                parts[i] = string.Join("~", caps) + parts[i].Substring(c);
+            }
+            return string.Join("|", parts);
+        }
+        string shownPadStyle = "xbox";
 
         void SetController(bool on)
         {
-            if (UsingController == on) return;
+            if (on) mouseAnchor = Control.MousePosition;
+            if (UsingController == on && (!on || shownPadStyle == PadStyle)) return;
             UsingController = on;
+            shownPadStyle = PadStyle;
             if (Player.Active) Player.Render(); else Kick();
+        }
+
+        // Buttons work while this app (or its movie overlay) is in front, or while the desktop has the focus with
+        // this app's window showing (e.g. another app or Windows startup opened it without giving it the focus).
+        bool PadAllowed()
+        {
+            var a = Form.ActiveForm;
+            if (a == this || a is PlayerOverlay) return true;
+            if (testMode || !Visible || WindowState == FormWindowState.Minimized) return false;
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return true;
+            uint pid;
+            GetWindowThreadProcessId(fg, out pid);
+            if (pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id) return true;
+            var cls = new System.Text.StringBuilder(64);
+            GetClassName(fg, cls, cls.Capacity);
+            string c = cls.ToString();
+            return c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd";
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
+
+        // A controller was plugged in or the last one unplugged; the on-screen buttons switch to match. A controller
+        // that's already connected when the app opens means the hints show its buttons from the start.
+        void OnControllerChanged(bool connected, bool atStartup)
+        {
+            if (connected)
+            {
+                if (!atStartup || lastLocalInput == DateTime.MinValue) SetController(true);
+                if (!atStartup) Notify("\uE7FC", pad.ConnectedName + " connected", "The buttons on screen now show the controller", 4, "pad");
+            }
+            else
+            {
+                if (UsingController) SetController(false);
+                Notify("\uE7FC", "Controller disconnected", "Use the keyboard, mouse or phone remote, or plug it back in", 5, "pad");
+            }
         }
 
         void LocalAct(Act a)
         {
+            if (Form.ActiveForm == null && !Player.Active && WindowState != FormWindowState.Minimized) { try { Activate(); } catch { } }
             SetController(true);
             NoteOtherInput();
             if (NoteLocalInput(true)) return;
@@ -1166,6 +1230,12 @@ namespace Theater
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            // Lone Shift/Ctrl/Alt/Windows presses, and the keys Windows sends for some controllers' buttons
+            // (VK_GAMEPAD_*), aren't someone switching to the keyboard.
+            var code = keyData & Keys.KeyCode;
+            if (code == Keys.ShiftKey || code == Keys.ControlKey || code == Keys.Menu || code == Keys.LWin || code == Keys.RWin
+                || ((int)code >= 0xC3 && (int)code <= 0xDA))
+                return base.ProcessCmdKey(ref msg, keyData);
             SetController(false);
             NoteOtherInput();
             if (NoteLocalInput(keyData != Keys.F11)) return true;
@@ -1256,6 +1326,10 @@ namespace Theater
             mouseSeen = true;
             lastMousePos = e.Location;
             if (firstReport) return;
+            // A bumped desk or the window changing size isn't mouse use: the pointer has to really move.
+            var mp = Control.MousePosition;
+            if (mouseAnchor != Point.Empty && Math.Abs(mp.X - mouseAnchor.X) + Math.Abs(mp.Y - mouseAnchor.Y) < 12) return;
+            mouseAnchor = Point.Empty;
             lastMouse = lastInput = DateTime.Now;
             SetController(false);
             NoteLocalInput(false);
@@ -2009,8 +2083,8 @@ namespace Theater
 
             bool pad = F.UsingController;
             string hints = pad
-                ? (IsDisc ? "D-pad~A:Disc menu|Start:Open disc menu|LB~RB:Skip|X:Pause|B:Exit"
-                          : "A:Pause|LB~RB:Skip 10s / 30s|LT~RT:Volume|Y:Info|B:Exit")
+                ? F.PadHints(IsDisc ? "D-pad~A:Disc menu|Start:Open disc menu|LB~RB:Skip|X:Pause|B:Exit"
+                                    : "A:Pause|LB~RB:Skip 10s / 30s|LT~RT:Volume|Y:Info|B:Exit")
                 : (IsDisc ? "Arrows~Enter:Disc menu|Tab:Open disc menu|[~]:Skip|Space:Pause|Esc:Exit"
                           : "Enter:Pause|◀~▶:Skip 10s / 30s|A:Audio|S:Subtitles|+~−:Volume|Esc:Exit");
             Ui.Hints(g, new RectangleF(80, 1036, 1760, 34), hints, StringAlignment.Center, pad, Color.FromArgb(200, 220, 220, 228));
@@ -2033,7 +2107,8 @@ namespace Theater
             Ui.Text(g, "UP NEXT", Ui.F(18, 2), Ui.Accent, new RectangleF(r.X + 34, r.Y + 28, 400, 26));
             Ui.Text(g, next.Title, Ui.F(30, 1), Color.White, new RectangleF(r.X + 34, r.Y + 58, r.Width - 68, 44));
             Ui.Text(g, "Starts in " + secs + " sec", Ui.F(22), Ui.Dim, new RectangleF(r.X + 34, r.Y + 104, 400, 32));
-            Ui.Text(g, "OK  play now      Back  exit", Ui.F(19), Color.FromArgb(200, 220, 220, 228), new RectangleF(r.X + 34, r.Y + 150, 480, 30));
+            Ui.Hints(g, new RectangleF(r.X + 34, r.Y + 150, 480, 30), F.UsingController ? F.PadHints("A:Play now|B:Exit") : "Enter:Play now|Esc:Exit",
+                StringAlignment.Near, F.UsingController, Color.FromArgb(200, 220, 220, 228));
         }
     }
 

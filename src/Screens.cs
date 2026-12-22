@@ -1,4 +1,4 @@
-﻿// TV-style screens. Everything is drawn on a virtual 1920x1080 canvas and scaled to the window.
+// TV-style screens. Everything is drawn on a virtual 1920x1080 canvas and scaled to the window.
 
 using System;
 using System.Collections.Generic;
@@ -214,6 +214,10 @@ namespace Theater
                 case 'B': c = Color.FromArgb(236, 84, 70); return true;
                 case 'X': c = Color.FromArgb(64, 148, 240); return true;
                 case 'Y': c = Color.FromArgb(244, 196, 48); return true;
+                case '\u2715': c = Color.FromArgb(124, 168, 240); return true;
+                case '\u25CB': c = Color.FromArgb(240, 104, 110); return true;
+                case '\u25A1': c = Color.FromArgb(228, 136, 200); return true;
+                case '\u25B3': c = Color.FromArgb(80, 200, 170); return true;
             }
             c = Color.Empty;
             return false;
@@ -348,7 +352,8 @@ namespace Theater
         protected void DrawClock(Graphics g)
         {
             Ui.Text(g, Ui.Clock(), Ui.F(32, 3), Ui.Ink, new RectangleF(1340, 34, 500, 44), StringAlignment.Far);
-            Ui.Text(g, "Phone remote  " + F.RemoteUrl + "   ·   Code " + F.Cfg.Code, Ui.F(17), Ui.Dim, new RectangleF(940, 80, 900, 26), StringAlignment.Far);
+            string remote = F.RemoteUrl == "" ? "Phone remote: no network" : "Phone remote  " + F.RemoteUrl;
+            Ui.Text(g, remote + "   ·   Code " + F.Cfg.Code, Ui.F(17), Ui.Dim, new RectangleF(940, 80, 900, 26), StringAlignment.Far);
         }
     }
 
@@ -540,7 +545,7 @@ namespace Theater
             }
 
             var state = g.Save();
-            g.SetClip(new RectangleF(-2000, ROWS_TOP - 30, 6000, 2000));
+            g.SetClip(new RectangleF(-2000, ROWS_TOP - 16, 6000, 2000));   // no slivers of the row above
             for (int r = 0; r < rows.Count; r++)
             {
                 float y = ROWS_TOP + (r - scrollY) * ROW_H;
@@ -876,9 +881,11 @@ namespace Theater
 
         void Retarget()
         {
+            // Keep the whole focused card and its title above the control bar, scrolling by whole rows so no
+            // half-hidden row (or a title without its card) is left at the top.
             float rowY = (sel / COLS) * RH;
-            float view = 1080 - TOP - RH + 20;
-            if (rowY - scrollTarget > view) scrollTarget = rowY - view;
+            float view = TheaterForm.BarTop - 12 - (CH + 74) - TOP;
+            if (rowY - scrollTarget > view) scrollTarget = (float)Math.Ceiling((rowY - view) / RH) * RH;
             if (rowY < scrollTarget) scrollTarget = rowY;
         }
 
@@ -986,7 +993,7 @@ namespace Theater
 
         public override void Wheel(int delta)
         {
-            float max = Math.Max(0, ((items.Count + COLS - 1) / COLS) * RH - (1080 - TOP) + 40);
+            float max = Math.Max(0, ((items.Count + COLS - 1) / COLS) * RH - (TheaterForm.BarTop - TOP) + 40);
             scrollTarget = Math.Max(0, Math.Min(max, scrollTarget - delta * 1.2f));
             F.Kick();
         }
@@ -1054,7 +1061,7 @@ namespace Theater
                     Refresh();
                 }));
 
-            Add("Phone & network", "Phone remote", F.RemoteUrl + "   ·   code " + c.Code, () => F.ShowDialog("Phone remote",
+            Add("Phone & network", "Phone remote", (F.RemoteUrl == "" ? "No network" : F.RemoteUrl) + "   ·   code " + c.Code, () => F.ShowDialog("Phone remote",
                 "Scan the QR code with your phone's camera (same Wi-Fi), or open " + F.RemoteUrl + " in its browser. A code pops up here to type on the phone.\n\nTip: in Chrome, use ⋮ → Add to Home screen so it opens like an app.",
                 new[] { "Done", "Make a new code" }, i => { if (i == 1) { c.Code = Settings.NewCode(); c.Save(); Refresh(); } }));
             Add("Phone & network", "Phone QR popup", c.PhonePrompt ? "At start, and when the phone disconnects" : "Off", () => { c.PhonePrompt = !c.PhonePrompt; c.Save(); Refresh(); });
@@ -1213,9 +1220,11 @@ namespace Theater
                 if (items[i].Section != section)
                 {
                     section = items[i].Section;
-                    Ui.Text(g, section.ToUpperInvariant(), Ui.F(17, 2), Ui.Accent, new RectangleF(r.X + 4, r.Y - 40, 600, 30));
+                    if (r.Y - 40 >= ListTop - 6 && r.Y - 10 <= ListBottom + 6)
+                        Ui.Text(g, section.ToUpperInvariant(), Ui.F(17, 2), Ui.Accent, new RectangleF(r.X + 4, r.Y - 40, 600, 30));
                 }
-                if (r.Bottom < ListTop - 10 || r.Y > ListBottom + 10) continue;
+                // Only whole rows: a row sliced through its text at the edge of the list looks broken.
+                if (r.Y < ListTop - 6 || r.Bottom > ListBottom + 6) continue;
                 bool on = i == sel;
                 Ui.FillRound(g, on ? Ui.Panel2 : Ui.Panel, r, 14);
                 if (on) Ui.FillRound(g, Ui.Accent, new RectangleF(r.X, r.Y + 14, 5, r.Height - 28), 2);

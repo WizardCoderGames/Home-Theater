@@ -45,7 +45,15 @@ namespace Theater
             return "--avcodec-hw=" + hw + (vout != "" ? " --vout=" + vout : "");
         }
 
-        public static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Theater"); } }
+        // THEATER_DATA_DIR (automated tests) keeps a test copy away from the real settings and library.
+        public static string Dir
+        {
+            get
+            {
+                string test = Environment.GetEnvironmentVariable("THEATER_DATA_DIR");
+                return !string.IsNullOrEmpty(test) ? test : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Theater");
+            }
+        }
         static string FilePath { get { return Path.Combine(Dir, "settings.ini"); } }
 
         public static Settings Load()
