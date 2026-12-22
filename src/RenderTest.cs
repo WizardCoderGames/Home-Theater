@@ -8,6 +8,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace Theater
@@ -19,6 +20,7 @@ namespace Theater
             Directory.CreateDirectory(dir);
             var f = new TheaterForm();
             f.testMode = true;
+            f.splashStart = DateTime.MinValue;
             var cached = LibraryCache.Load(f.Cfg.Roots);
             if (cached != null) { f.Lib = cached; foreach (var sc in f.stack) sc.Refresh(); }
             Ui.Smooth = false;
@@ -103,6 +105,32 @@ namespace Theater
                 shot("16_notes");
                 System.Threading.Thread.Sleep(500);
                 shot("16_notes_settled");
+                f.notes.Clear(); f.toast = null;
+                var movies = f.Lib.Flatten().Where(m => m.Kind == Kind.Movie).Take(3).ToList();
+                foreach (var m in movies) if (!f.Saved.Has(m)) f.Saved.Toggle(m);
+                f.notes.Clear();
+                f.RefreshHome();
+                f.GoHome();
+                f.Route(Act.Down); f.Route(Act.Down);
+                shot("17_my_list");
+                f.GoHome();
+                f.Route(Act.Up); f.Route(Act.Up); f.Route(Act.Up); f.Route(Act.Up);
+                for (int i = 0; i < 3; i++) f.Route(Act.Right);
+                shot("18_surprise_pill");
+                f.SurpriseMe(); shot("19_surprise_dialog");
+                f.dialog = null;
+                if (movies.Count > 0) { f.ItemMenu(movies[0]); shot("20_item_menu_mylist"); f.dialog = null; }
+                f.saverOn = true; shot("21_screensaver"); f.saverOn = false;
+                f.Push(new SettingsScreen(f));
+                for (int i = 0; i < 12; i++) f.Route(Act.Down);
+                shot("22_settings_screensaver");
+                f.GoHome();
+                foreach (var st in new[] { 0.3, 0.9, 1.8, 2.5 }) { f.splashTestT = st; shot("25_splash_" + st.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture).Replace(".", "_")); }
+                f.splashTestT = -1;
+                log.Add("phone link: " + f.PhoneLinkUrl);
+                f.TogglePhoneCode(); log.Add("R3 on menus: " + (f.dialog != null ? f.dialog.Title : "toast")); f.dialog = null; f.toast = null;
+                f.Push(new SettingsScreen(f)); for (int i = 0; i < 30; i++) f.Route(Act.Down); shot("24_settings_phone"); f.GoHome();
+                f.GoHome();
             }
             catch (Exception ex) { log.Add("ERROR " + ex); }
             File.WriteAllLines(Path.Combine(dir, "render.txt"), log.ToArray());

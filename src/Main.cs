@@ -15,7 +15,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Eric's Home Theater")]
 [assembly: System.Reflection.AssemblyProduct("Eric's Home Theater")]
-[assembly: System.Reflection.AssemblyVersion("1.8.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.9.0.0")]
 [assembly: System.Reflection.AssemblyFileVersion("1.7.0.0")]
 
 namespace Theater
@@ -91,7 +91,7 @@ namespace Theater
         Gamepad pad;
 
         readonly Timer padTimer = new Timer { Interval = 33 };
-        bool phoneWasConnected, qrShownThisGap, startupQrDone;
+        bool phoneWasConnected, phoneWasOn, startupQrDone;
         readonly DateTime startedAt = DateTime.Now;
         string displayDevice;
         bool serverOk;
@@ -176,6 +176,8 @@ namespace Theater
             Load += (s, e) => ApplyDisplayMode();
             Shown += (s, e) =>
             {
+                StartSplash();
+                Update();   // paint the splash before the library loads
                 // Show the library from last time instantly, then refresh it in the background.
                 var cached = LibraryCache.Load(Cfg.Roots);
                 if (cached != null) { Lib = cached; foreach (var sc in stack) sc.Refresh(); Kick(); }
@@ -328,6 +330,10 @@ namespace Theater
         {
             base.WndProc(ref m);
 
+            // The screen was turned back on or changed mode, or the PC woke up: the video surface may need a fresh start.
+            if (m.Msg == 0x007E /*WM_DISPLAYCHANGE*/ || (m.Msg == 0x0218 /*WM_POWERBROADCAST*/ && (m.WParam.ToInt64() == 7 || m.WParam.ToInt64() == 18)))
+                Player.ScreenChanged();
+
             const int WM_DEVICECHANGE = 0x219, DBT_DEVICEARRIVAL = 0x8000, DBT_DEVICEREMOVECOMPLETE = 0x8004, DBT_DEVTYP_VOLUME = 2;
             if (m.Msg != WM_DEVICECHANGE || m.LParam == IntPtr.Zero) return;
             long ev = m.WParam.ToInt64();
@@ -403,42 +409,59 @@ namespace Theater
 
         public bool PhoneConnected { get { return serverOk && server != null && (DateTime.Now - server.LastPhone).TotalSeconds < 6; } }
 
+        // What the TV's QR codes open: the remote with the pairing code already in it, so any phone that scans
+        // the screen is connected at once (to take over when the other phone was closed). Typing the address still asks for the code.
+        public string PhoneLinkUrl { get { return "http://" + RemoteUrl + "/?code=" + Cfg.Code; } }
+
         // Shows the QR code a few seconds after start if no phone is connected, and again when a
         // connected phone's remote has been closed for 30 seconds. Closes itself when a phone connects.
         void UpdatePhonePrompt()
         {
             if (!serverOk || !RemoteUrl.Contains(":")) return;
-            if (PhoneConnected)
+            bool on = PhoneConnected, newPhone = on && !phoneWasOn;
+            phoneWasOn = on;
+            if (on)
             {
                 phoneWasConnected = true;
                 startupQrDone = true;
-                qrShownThisGap = false;
-                if (qrDialog != null && dialog == qrDialog) { CloseQr(); dialog = null; Kick(); }
+                // Close the code once a phone connects (not just because another phone is still connected).
+                if (newPhone && qrDialog != null && dialog == qrDialog) { CloseQr(); dialog = null; Kick(); }
                 return;
             }
-            if (!Cfg.PhonePrompt || dialog != null || Player.Active || WindowState == FormWindowState.Minimized) return;
             bool usedHere = lastLocalInput != DateTime.MinValue;
+            if (!Cfg.PhonePrompt || dialog != null || Player.Active || WindowState == FormWindowState.Minimized) return;
             if (usedHere && !startupQrDone) startupQrDone = true;   // they're already using the keyboard, mouse or a controller
             bool startup = !startupQrDone && (DateTime.Now - startedAt).TotalSeconds > 6;
-            bool lost = phoneWasConnected && !qrShownThisGap && (DateTime.Now - server.LastPhone).TotalSeconds > 30
-                && (!usedHere || (DateTime.Now - lastLocalInput).TotalMinutes >= 5);
-            if (startup || lost)
+            // Only at start now: when a phone goes away, R3 or F4 brings the code up instead of a pop-up.
+            if (startup)
             {
                 startupQrDone = true;
-                qrShownThisGap = true;
-                ShowPhoneQr(lost);
+                ShowPhoneQr(false);
             }
+        }
+
+        // R3 on a controller, or F4: show the phone code on the menus; pressing it again hides it. Not during movies.
+        public void TogglePhoneCode()
+        {
+            if (!serverOk || !RemoteUrl.Contains(":")) { ShowToast("The phone remote needs a network connection", 4); Kick(); return; }
+            if (Player.Active) return;   // never over a movie: use the controller during movies
+            if (qrDialog != null && dialog == qrDialog) { CloseQr(); dialog = null; Kick(); return; }
+            if (dialog != null) return;
+            ShowPhoneQr(false);
+            Sounds.Play(Sfx.Select);
         }
 
         void ShowPhoneQr(bool reconnect)
         {
-            var modules = Qr.Encode("http://" + RemoteUrl + "/");
+            var modules = Qr.Encode(PhoneLinkUrl);
             if (modules == null || scale <= 0) return;
             int px = Math.Max(2, (int)(380 * scale / (modules.GetLength(0) + 8)));
             qrDialog = new Dialog
             {
                 Title = reconnect ? "Phone remote disconnected" : "Use your phone as the remote",
-                Message = "Point your phone's camera at this code (same Wi-Fi), or open " + RemoteUrl + " in its browser. A pairing code pops up here next.",
+                Message = reconnect
+                    ? "Scan this with any phone on the same Wi-Fi to take over as the remote. It connects right away, no code to type."
+                    : "Point your phone's camera at this code (same Wi-Fi) and it connects right away. Or open " + RemoteUrl + " in its browser and type the code that pops up here.",
                 Image = Qr.Render(modules, px, Color.Black, Color.White),
                 ImageScale = scale,
                 Options = new[] { "Not now" },
@@ -535,6 +558,8 @@ namespace Theater
             if (Form.ActiveForm == null && !Player.Active && WindowState != FormWindowState.Minimized) { try { Activate(); } catch { } }
             SetController(true);
             NoteOtherInput();
+            if (WakeFromScreensaver()) return;
+            if (a == Act.Phone) { if (WindowState != FormWindowState.Minimized) TogglePhoneCode(); return; }
             if (NoteLocalInput(true)) return;
             if (WindowState == FormWindowState.Minimized) return;
             if (Player.Active) Player.Act(a);
@@ -554,7 +579,7 @@ namespace Theater
         public void PairRequest(string from)
         {
             if (WindowState == FormWindowState.Minimized) return;
-            if (Player.Active) { Player.ShowCode(Cfg.Code); return; }
+            if (Player.Active) return;   // no codes over a movie; the phone can pair once back on the menus
             if (dialog != null && dialog != pairDialog && dialog != qrDialog) return;   // don't cover a question that's waiting for an answer
             if (dialog != null && dialog == qrDialog) CloseQr();
             pairDialog = new Dialog
@@ -574,8 +599,7 @@ namespace Theater
         {
             if (dialog != null && dialog == pairDialog) dialog = null;
             pairDialog = null;
-            if (Player.Active) Player.ShowCode(null);
-            else ShowToast("Phone connected", 3);
+            if (!Player.Active) ShowToast("Phone connected", 3);
             Kick();
         }
 
@@ -657,6 +681,7 @@ namespace Theater
             var labels = new List<string>();
             var actions = new List<Action>();
             labels.Add(it.Kind == Kind.Collection ? "Open" : "Play"); actions.Add(() => Open(it));
+            labels.Add(Saved.Has(it) ? "Remove from My List" : "Add to My List"); actions.Add(() => ToggleMyList(it));
             labels.Add("Set genres\u2026"); actions.Add(() => EditGenres(it, 0));
             if (it.Kind == Kind.Movie)
             {
@@ -1086,8 +1111,9 @@ namespace Theater
                 lastThumbPaint = DateTime.Now;
                 Invalidate();
             }
+            CheckScreensaver();
             string clock = Ui.Clock();
-            if (clock != lastClock) { lastClock = clock; InvalidateVirtual(new RectangleF(900, 20, 1000, 100)); }
+            if (clock != lastClock) { lastClock = clock; if (saverOn) Invalidate(); else InvalidateVirtual(new RectangleF(900, 20, 1000, 100)); }
             if (Current.WantsText && slowTicks % 2 == 0) InvalidateVirtual(new RectangleF(90, 40, 1200, 100));
             if (toast != null && DateTime.Now > toastUntil) { toast = null; InvalidateVirtual(new RectangleF(0, BarTop - 80, 1920, 70)); }
             ExpireNotes();
@@ -1171,6 +1197,17 @@ namespace Theater
         {
             var g = e.Graphics;
             if (Player.Active) { g.Clear(Color.Black); return; }
+            if (saverOn)
+            {
+                float ss = Math.Min(ClientSize.Width / 1920f, ClientSize.Height / 1080f);
+                g.Clear(Color.Black);
+                if (ss <= 0) return;
+                g.TranslateTransform((ClientSize.Width - 1920 * ss) / 2, (ClientSize.Height - 1080 * ss) / 2);
+                g.ScaleTransform(ss, ss);
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                DrawScreensaver(g);
+                return;
+            }
             paintClock.Restart();
             int buildsBefore = Art.Builds;
             g.Clear(Ui.Bg);
@@ -1197,6 +1234,7 @@ namespace Theater
                 Ui.FillRound(g, Color.FromArgb(235, 38, 41, 51), r, 28);
                 Ui.Text(g, toast, f, Ui.Ink, r, StringAlignment.Center, StringAlignment.Center);
             }
+            if (SplashActive) DrawSplash(g, ClientSize);
             // Frames that rendered new card art are one-off costs, not a sign of a slow PC.
             TrackFrame(paintClock.Elapsed.TotalMilliseconds, Art.Builds == buildsBefore && e.ClipRectangle.Width * e.ClipRectangle.Height >= ClientSize.Width * ClientSize.Height / 2);
         }
@@ -1238,8 +1276,10 @@ namespace Theater
                 return base.ProcessCmdKey(ref msg, keyData);
             SetController(false);
             NoteOtherInput();
-            if (NoteLocalInput(keyData != Keys.F11)) return true;
+            if (WakeFromScreensaver()) return true;
+            if (NoteLocalInput(keyData != Keys.F11 && keyData != Keys.F4)) return true;
             if (keyData == Keys.F11 || keyData == (Keys.Alt | Keys.Enter)) { ToggleWindowed(); return true; }
+            if (keyData == Keys.F4) { TogglePhoneCode(); return true; }
             if (Player.Active) return Player.Key(keyData) || base.ProcessCmdKey(ref msg, keyData);
             if (dialog == null && Current.WantsText)
             {
@@ -1331,6 +1371,7 @@ namespace Theater
             if (mouseAnchor != Point.Empty && Math.Abs(mp.X - mouseAnchor.X) + Math.Abs(mp.Y - mouseAnchor.Y) < 12) return;
             mouseAnchor = Point.Empty;
             lastMouse = lastInput = DateTime.Now;
+            if (WakeFromScreensaver()) { UpdateCursor(); return; }
             SetController(false);
             NoteLocalInput(false);
             UpdateCursor();
@@ -1344,6 +1385,7 @@ namespace Theater
         protected override void OnMouseDown(MouseEventArgs e)
         {
             lastMouse = DateTime.Now;
+            if (WakeFromScreensaver()) { UpdateCursor(); return; }
             UpdateCursor();
             if (NoteLocalInput(true)) return;
             SetCursorHidden(false);
@@ -1387,6 +1429,7 @@ namespace Theater
             if (k != null && k.StartsWith("pad-") && Environment.GetEnvironmentVariable("THEATER_TEST") == "1" && RemoteActs.TryGetValue(k.Substring(4), out a)) { LocalAct(a); return; }
             if (!RemoteActs.TryGetValue(k ?? "", out a)) return;
             NoteOtherInput();
+            if (WakeFromScreensaver()) return;
             if (WindowState == FormWindowState.Minimized) return;
             if (Player.Active) Player.Act(a);
             else if (a == Act.Home && dialog == null) { GoHome(); Current.Act(Act.Home); Sounds.Play(Sfx.Back); }   // back to the home screen, top row
@@ -1396,6 +1439,7 @@ namespace Theater
         public void RemoteText(string t)
         {
             NoteOtherInput();
+            WakeFromScreensaver();
             if (Player.Active || dialog != null) return;
             if (Current.WantsText) Current.SetText(t);
             else Push(GridScreen.Search(this, t));
@@ -1410,6 +1454,7 @@ namespace Theater
                 if (it == null) return;
             }
             NoteOtherInput();
+            saverOn = false;
             if (Player.Active) Player.Stop();
             dialog = null;
             Open(it);
@@ -1432,6 +1477,86 @@ namespace Theater
         DateTime stAt, loadStart, osdUntil, flashUntil, nextAt, seekHold;
         MediaItem next;
         int muteVolume = -1, ticks, session;
+        // Sleep timer: stop after some minutes (sleepAt) or when the current movie ends (sleepAtEnd).
+        DateTime? sleepAt;
+        bool sleepAtEnd;
+        int sleepStep;
+        static readonly int[] SleepSteps = { 0, 15, 30, 60, 90, -1 };   // -1 = end of the movie
+
+        // Freeze guard: when VLC says it is playing but its clock stops moving, nudge it, then restart it where it was.
+        double lastVlcTime = -1;
+        DateTime lastAdvance, pausedAt, lastTick;
+        int stallFixes;
+        MediaItem lastStarted;
+        bool refreshOnResume;
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+
+        // Keeps the screen and PC awake for the whole movie, paused included: a screen that turns off while
+        // a movie is paused is what left the picture black or frozen when it came back.
+        static void KeepAwake(bool on)
+        {
+            try { SetThreadExecutionState(on ? 0x80000003u /*CONTINUOUS | SYSTEM | DISPLAY*/ : 0x80000000u); } catch { }
+        }
+
+        public void ScreenChanged()
+        {
+            if (!Active || !started || IsDisc) return;
+            if (Paused) refreshOnResume = true;
+            else Refresh(false);
+        }
+
+        // Light fix: seek to where we are, which makes VLC redraw. Hard fix: close VLC and start it again at the same spot.
+        void Refresh(bool hard)
+        {
+            if (!Active || !started || Item == null) return;
+            double pos = Now();
+            if (!hard)
+            {
+                int at = (int)pos;
+                seekHold = DateTime.Now.AddSeconds(1.2);
+                var v = F.Vlc;
+                v.Post(() => v.Cmd("seek", at.ToString()));
+                return;
+            }
+            var item = Item;
+            var vlc = F.Vlc;
+            Suspend();
+            vlc.Post(() => vlc.Reset());
+            Start(item, pos);
+            Flash("Fixing the picture\u2026", -1);
+        }
+
+        public string SleepLabel
+        {
+            get
+            {
+                if (sleepAtEnd) return "Sleep at the end of this movie";
+                if (!sleepAt.HasValue) return null;
+                int m = Math.Max(1, (int)Math.Ceiling((sleepAt.Value - DateTime.Now).TotalMinutes));
+                return "Sleep in " + m + " min";
+            }
+        }
+
+        // Menu (Start / Options, Tab, Z, or the phone's menu button) during a movie: Off, 15, 30, 60, 90 minutes, end of movie.
+        void CycleSleep()
+        {
+            sleepStep = (sleepStep + 1) % SleepSteps.Length;
+            int v = SleepSteps[sleepStep];
+            sleepAtEnd = v < 0;
+            sleepAt = v > 0 ? DateTime.Now.AddMinutes(v) : (DateTime?)null;
+            Flash(v == 0 ? "Sleep timer off" : v < 0 ? "Sleep timer: end of this movie" : "Sleep timer: " + v + " minutes", -1);
+            ShowOsd(4);
+        }
+
+        void ClearSleep() { sleepAt = null; sleepAtEnd = false; sleepStep = 0; }
+
+        void SleepNow()
+        {
+            ClearSleep();
+            Stop();
+            F.SleepTimerDone();
+        }
 
         readonly List<KeyValuePair<RectangleF, Act>> buttons = new List<KeyValuePair<RectangleF, Act>>();
         RectangleF bar;
@@ -1471,8 +1596,13 @@ namespace Theater
             pendingSeek = -1;
             muteVolume = -1;
             St = new VlcStatus { State = "opening", Volume = F.Cfg.Volume };
-            stAt = loadStart = DateTime.Now;
+            stAt = loadStart = lastAdvance = lastTick = DateTime.Now;
+            lastVlcTime = -1;
+            refreshOnResume = false;
+            if (item != lastStarted) stallFixes = 0;   // the same movie restarted by the freeze guard keeps its count, so it can't loop
+            lastStarted = item;
             Active = true;
+            KeepAwake(true);
             F.Thumbs.Paused = true;
             F.ShowVideo(true);
             Reposition();
@@ -1493,7 +1623,7 @@ namespace Theater
             F.UpdateState();
         }
 
-        public void Stop() { Halt(true); }
+        public void Stop() { ClearSleep(); Halt(true); }
 
         // Stops VLC and saves progress but keeps the player surface (used while restarting).
         public void Suspend() { Halt(false); ov.Hide(); }
@@ -1509,6 +1639,7 @@ namespace Theater
                 else if (pos > 30) F.Hist.Set(Item.Path, pos, St.Length, false);
             }
             Active = false;
+            KeepAwake(false);
             F.Thumbs.Paused = false;
             timer.Stop();
             next = null;
@@ -1533,6 +1664,10 @@ namespace Theater
         void Tick()
         {
             if (!Active) { timer.Stop(); return; }
+            if (sleepAt.HasValue && DateTime.Now >= sleepAt.Value) { SleepNow(); return; }
+            // A long gap between ticks means the PC was asleep or stalled: redraw the picture.
+            if (lastTick != default(DateTime) && (DateTime.Now - lastTick).TotalSeconds > 20) ScreenChanged();
+            lastTick = DateTime.Now;
             if (next != null && DateTime.Now >= nextAt) { PlayNext(); return; }
             if (pendingSeek >= 0)
             {
@@ -1585,6 +1720,18 @@ namespace Theater
                     Fail(IsDisc ? "VLC couldn't play this disc. Store-bought Blu-ray and 4K discs are usually copy-protected, which VLC can't play." : "VLC couldn't open this file.");
             }
             else if (s.State == "stopped" && !ended) Ended();
+            else if (s.State == "playing" && !IsDisc && DateTime.Now > seekHold)
+            {
+                if (Math.Abs(s.Time - lastVlcTime) > 0.01) { lastVlcTime = s.Time; lastAdvance = DateTime.Now; stallFixes = 0; }
+                else if ((DateTime.Now - lastAdvance).TotalSeconds > 6 && (s.Length <= 0 || s.Time < s.Length - 5))
+                {
+                    lastAdvance = DateTime.Now;
+                    stallFixes++;
+                    if (stallFixes == 1) Refresh(false);
+                    else if (stallFixes == 2) { Refresh(true); return; }
+                }
+            }
+            else lastAdvance = DateTime.Now;
             F.UpdateState();
         }
 
@@ -1605,6 +1752,7 @@ namespace Theater
                 int i = Item.Parent.Children.IndexOf(Item);
                 if (i >= 0 && i + 1 < Item.Parent.Children.Count && Item.Parent.Children[i + 1].Kind == Kind.Movie) next = Item.Parent.Children[i + 1];
             }
+            if (sleepAtEnd) { SleepNow(); return; }
             if (next != null) { nextAt = DateTime.Now.AddSeconds(10); Render(); }
             else Stop();
         }
@@ -1692,7 +1840,7 @@ namespace Theater
                 case Theater.Act.Subs: CycleTrack("strack"); break;
                 case Theater.Act.NextChapter: Hotkey("chapter-next"); Flash("Next chapter", -1); break;
                 case Theater.Act.PrevChapter: Hotkey("chapter-prev"); Flash("Previous chapter", -1); break;
-                case Theater.Act.Menu: if (IsDisc) { Hotkey("disc-menu"); Flash("Disc menu", -1); } else ShowOsd(6); break;
+                case Theater.Act.Menu: if (IsDisc) { Hotkey("disc-menu"); Flash("Disc menu", -1); } else CycleSleep(); break;
                 case Theater.Act.Info: ShowOsd(8); break;
                 case Theater.Act.Back:
                 case Theater.Act.Stop:
@@ -1728,6 +1876,7 @@ namespace Theater
                 case Keys.Tab: case Keys.D: case Keys.Apps: a = Theater.Act.Menu; break;
                 case Keys.I: a = Theater.Act.Info; break;
                 case Keys.N: a = Theater.Act.NextMovie; break;
+                case Keys.Z: if (!IsDisc && Active && started) { CycleSleep(); F.UpdateState(); Render(); return true; } break;
             }
             if (a == Theater.Act.None) return false;
             Act(a);
@@ -1746,9 +1895,25 @@ namespace Theater
         {
             St.Time = Now();
             stAt = DateTime.Now;
-            St.State = Paused ? "playing" : "paused";
+            bool resume = Paused;
+            St.State = resume ? "playing" : "paused";
             var v = F.Vlc;
-            v.Post(() => v.Cmd("pl_pause"));
+            // Explicit pause / resume (not a toggle), so a slow reply from VLC can never flip it the wrong way.
+            if (!resume) { pausedAt = DateTime.Now; v.Post(() => v.Cmd("pl_forcepause")); }
+            else
+            {
+                bool redraw = refreshOnResume || (DateTime.Now - pausedAt).TotalMinutes >= 2;
+                refreshOnResume = false;
+                int at = (int)St.Time;
+                lastAdvance = DateTime.Now;
+                seekHold = DateTime.Now.AddSeconds(1.5);
+                v.Post(() =>
+                {
+                    v.Cmd("pl_forceresume");
+                    // After a long pause, seeking to the same spot makes VLC redraw instead of showing a stuck frame.
+                    if (redraw && !IsDisc) v.Cmd("seek", at.ToString());
+                });
+            }
             ShowOsd(4);
         }
 
@@ -1879,16 +2044,6 @@ namespace Theater
             });
         }
 
-        // Shows the phone pairing code over the movie (null hides it).
-        public void ShowCode(string code)
-        {
-            if (code == null) { if (flash != null && flash.StartsWith("Phone code")) flashUntil = DateTime.Now; Flash("Phone connected", -1); return; }
-            flash = "Phone code:  " + code;
-            flashLevel = -1;
-            flashUntil = DateTime.Now.AddSeconds(45);
-            Render();
-        }
-
         void Flash(string text, float level)
         {
             flash = text;
@@ -1997,6 +2152,8 @@ namespace Theater
                 if (St.AudioInfo != "") parts.Add(St.AudioInfo);
                 Ui.Text(g, string.Join("   ·   ", parts), Ui.F(22), Color.FromArgb(215, 220, 220, 228), new RectangleF(82, 116, 1300, 34));
                 Ui.Text(g, Ui.Clock(), Ui.F(40, 3), Color.White, new RectangleF(1340, 52, 500, 56), StringAlignment.Far);
+                var sl = SleepLabel;
+                if (sl != null) Ui.Text(g, "\uE708  " + sl, Ui.F(20, 1), Ui.Accent, new RectangleF(1240, 114, 600, 32), StringAlignment.Far);
 
                 if (failure != null) DrawFailure(g);
                 else if (!started)
@@ -2084,9 +2241,9 @@ namespace Theater
             bool pad = F.UsingController;
             string hints = pad
                 ? F.PadHints(IsDisc ? "D-pad~A:Disc menu|Start:Open disc menu|LB~RB:Skip|X:Pause|B:Exit"
-                                    : "A:Pause|LB~RB:Skip 10s / 30s|LT~RT:Volume|Y:Info|B:Exit")
+                                    : "A:Pause|LB~RB:Skip 10s / 30s|LT~RT:Volume|Start:Sleep timer|B:Exit")
                 : (IsDisc ? "Arrows~Enter:Disc menu|Tab:Open disc menu|[~]:Skip|Space:Pause|Esc:Exit"
-                          : "Enter:Pause|◀~▶:Skip 10s / 30s|A:Audio|S:Subtitles|+~−:Volume|Esc:Exit");
+                          : "Enter:Pause|◀~▶:Skip 10s / 30s|A:Audio|S:Subtitles|+~−:Volume|Z:Sleep timer|Esc:Exit");
             Ui.Hints(g, new RectangleF(80, 1036, 1760, 34), hints, StringAlignment.Center, pad, Color.FromArgb(200, 220, 220, 228));
         }
 

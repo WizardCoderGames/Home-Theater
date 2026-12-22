@@ -1,4 +1,4 @@
-﻿// Settings, watch history, the movie library scanner, disc detection and thumbnails.
+// Settings, watch history, the movie library scanner, disc detection and thumbnails.
 
 using System;
 using System.Collections.Generic;
@@ -33,9 +33,10 @@ namespace Theater
         public string WifiAuto = "";         // saved Wi-Fi network to connect to at startup
         public bool AutoUpdate = true;       // download and install new versions from GitHub
         public bool UsbAuto = true;          // add movies from USB drives while they're plugged in
-        public bool PhonePrompt = true;      // show the phone QR code at start and when the phone disconnects
+        public bool PhonePrompt = true;      // show the phone QR code at start (R3 / F4 shows it any time)
         public string Theme = "gold";        // a Ui.Themes key
         public string MenuSounds = "normal"; // normal, quiet or off
+        public string Screensaver = "10";    // minutes of no use before the screensaver, or "off"
 
         // Extra VLC options for the hardware acceleration and renderer choices.
         public string VlcArgs()
@@ -89,6 +90,7 @@ namespace Theater
                             case "phoneprompt": s.PhonePrompt = v != "0"; break;
                             case "theme": s.Theme = v; break;
                             case "sounds": s.MenuSounds = v; break;
+                            case "screensaver": s.Screensaver = v; break;
                         }
                     }
                 }
@@ -154,6 +156,7 @@ namespace Theater
                 lines.Add("phoneprompt=" + (PhonePrompt ? "1" : "0"));
                 lines.Add("theme=" + Theme);
                 lines.Add("sounds=" + MenuSounds);
+                lines.Add("screensaver=" + Screensaver);
                 File.WriteAllLines(FilePath, lines);
             }
             catch { }

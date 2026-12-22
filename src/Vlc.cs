@@ -1,4 +1,4 @@
-﻿// Drives VLC as the playback engine. VLC renders into a window we own (--drawable-hwnd)
+// Drives VLC as the playback engine. VLC renders into a window we own (--drawable-hwnd)
 // and is controlled through its local web interface, bound to 127.0.0.1 only.
 
 using System;
@@ -95,6 +95,16 @@ namespace Theater
         public void Kill()
         {
             try { if (Running) proc.Kill(); } catch { }
+        }
+
+        // Closes VLC and waits, so the next Start opens a fresh video surface (used to recover a frozen or black picture).
+        public void Reset()
+        {
+            lock (startLock)
+            {
+                Kill();
+                try { if (proc != null) proc.WaitForExit(3000); } catch { }
+            }
         }
 
         static int FreePort()

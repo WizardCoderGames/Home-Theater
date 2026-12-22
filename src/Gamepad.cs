@@ -30,7 +30,7 @@ namespace Theater
         [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")] static extern int GetState14(int user, out XInputState state);
         [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")] static extern int GetState91(int user, out XInputState state);
 
-        const ushort DPadUp = 0x0001, DPadDown = 0x0002, DPadLeft = 0x0004, DPadRight = 0x0008, Start = 0x0010, BackBtn = 0x0020,
+        const ushort DPadUp = 0x0001, DPadDown = 0x0002, DPadLeft = 0x0004, DPadRight = 0x0008, Start = 0x0010, BackBtn = 0x0020, RS = 0x0080,
             LB = 0x0100, RB = 0x0200, A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
 
         // ---------- winmm (PlayStation / Nintendo / other HID gamepads) ----------
@@ -293,6 +293,7 @@ namespace Theater
             if ((pressed & BackBtn) != 0) send(Act.Home);
             if ((pressed & LB) != 0) send(Act.Rewind);
             if ((pressed & RB) != 0) send(Act.Forward);
+            if ((pressed & RS) != 0) send(Act.Phone);   // right stick pressed in: show the phone remote code
             if (ltPressed) send(Act.VolDown);
             if (rtPressed) send(Act.VolUp);
 
@@ -333,6 +334,7 @@ namespace Theater
                 if (on(1)) b |= A; if (on(2)) b |= B; if (on(3)) b |= X; if (on(4)) b |= Y;
                 if (on(5)) b |= LB; if (on(6)) b |= RB; if (on(10)) b |= Start; if (on(9)) b |= BackBtn;
             }
+            if (on(12)) b |= RS;   // right stick click (R3 / RS) on most DirectInput pads
             return b;
         }
 
@@ -344,7 +346,7 @@ namespace Theater
                 {
                     case "A": return "\u2715"; case "B": return "\u25CB"; case "X": return "\u25A1"; case "Y": return "\u25B3";
                     case "LB": return "L1"; case "RB": return "R1"; case "LT": return "L2"; case "RT": return "R2";
-                    case "Start": return "Options"; case "View": return "Share";
+                    case "Start": return "Options"; case "View": return "Share"; case "RS": return "R3";
                 }
             if (style == "nintendo")
                 switch (xbox)

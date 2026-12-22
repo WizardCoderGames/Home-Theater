@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 namespace Theater
 {
-    enum Act { None, Up, Down, Left, Right, Ok, Back, Home, PlayPause, Stop, VolUp, VolDown, Mute, Audio, Subs, Forward, Rewind, Info, Menu, NextChapter, PrevChapter, Search, NextMovie }
+    enum Act { None, Up, Down, Left, Right, Ok, Back, Home, PlayPause, Stop, VolUp, VolDown, Mute, Audio, Subs, Forward, Rewind, Info, Menu, NextChapter, PrevChapter, Search, NextMovie, Phone }
 
     static class Ui
     {
@@ -369,8 +369,8 @@ namespace Theater
     class HomeScreen : Screen
     {
         const float CW = 300, CH = 169, GAP = 26, MX = 80, ROWS_TOP = 628, ROW_H = 300;
-        static readonly string[] Pills = { "Search", "Genres", "All Movies", "Settings" };
-        static readonly string[] PillIcons = { "\uE721", "\uE8FD", "\uE8B2", "\uE713" };
+        static readonly string[] Pills = { "Search", "Genres", "All Movies", "Surprise me", "Settings" };
+        static readonly string[] PillIcons = { "\uE721", "\uE8FD", "\uE8B2", "\uE8B1", "\uE713" };
 
         readonly List<Row> rows = new List<Row>();
         int row, pill;
@@ -412,6 +412,8 @@ namespace Theater
                 if (cont.Count >= 15) break;
             }
             if (cont.Count > 0) rows.Add(new Row { Title = "Continue Watching", Items = cont, LongTitles = true });
+            var mine = F.Saved.Items(F.Lib);
+            if (mine.Count > 0) rows.Add(new Row { Title = "My List", Items = mine, LongTitles = mine.Any(i => i.Parent != null) });
             foreach (var d in F.Usb)
             {
                 var onDrive = F.Lib.Items.Where(i => i.Path != null && i.Path.StartsWith(d.Root, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -430,6 +432,14 @@ namespace Theater
             }
             var cols = F.Lib.Items.Where(i => i.Kind == Kind.Collection).ToList();
             if (cols.Count > 0) rows.Add(new Row { Title = "Collections & Series", Items = cols });
+            var again = new List<MediaItem>();
+            foreach (var kv in F.Hist.All().OrderByDescending(k => k.Value.When))
+            {
+                MediaItem it;
+                if (kv.Value.Watched && F.Lib.ByPath.TryGetValue(kv.Key, out it) && !again.Contains(it)) again.Add(it);
+                if (again.Count >= 20) break;
+            }
+            if (again.Count > 0) rows.Add(new Row { Title = "Watch Again", Items = again, LongTitles = true });
             if (F.Lib.Items.Count > 0) rows.Add(new Row { Title = "All Movies  A–Z", Items = F.Lib.Items });
 
             row = 0;
@@ -738,6 +748,7 @@ namespace Theater
             if (i == 0) F.Push(GridScreen.Search(F, ""));
             else if (i == 1) F.Push(new GridScreen(F, "Genres", F.GenreItems()));
             else if (i == 2) F.Push(new GridScreen(F, "All Movies", F.Lib.Items));
+            else if (i == 3) F.SurpriseMe();
             else F.Push(new SettingsScreen(F));
         }
 
@@ -1049,6 +1060,15 @@ namespace Theater
                 "Automatic keeps smooth sliding animations unless this PC can't draw them quickly, then switches to instant moves.",
                 new[] { "Automatic", "Always on", "Off (fastest)" }, i => { if (i >= 0) { F.SetAnimations(i == 0 ? "auto" : i == 1 ? "on" : "off"); Refresh(); } }));
             Add("Display", "Theme", Ui.FindTheme(c.Theme).Name, ChooseTheme);
+            Add("Display", "Screensaver", F.ScreensaverLabel, () => F.ShowDialog("Screensaver",
+                "When the menus sit untouched for a while, the screen goes dark except for a dim clock that moves around, so nothing burns into a TV. Never during a movie.",
+                new[] { "After 5 minutes", "After 10 minutes", "After 30 minutes", "Off", "Cancel" }, i =>
+                {
+                    if (i < 0 || i > 3) return;
+                    c.Screensaver = i == 0 ? "5" : i == 1 ? "10" : i == 2 ? "30" : "off";
+                    c.Save();
+                    Refresh();
+                }));
             Add("Display", "Menu sounds", Sounds.Label(Sounds.Level), () => F.ShowDialog("Menu sounds",
                 "Soft clicks when you move around, select and go back. They never play during a movie.",
                 new[] { "On (normal volume)", "Quiet", "Off", "Cancel" }, i =>
@@ -1064,7 +1084,7 @@ namespace Theater
             Add("Phone & network", "Phone remote", (F.RemoteUrl == "" ? "No network" : F.RemoteUrl) + "   ·   code " + c.Code, () => F.ShowDialog("Phone remote",
                 "Scan the QR code with your phone's camera (same Wi-Fi), or open " + F.RemoteUrl + " in its browser. A code pops up here to type on the phone.\n\nTip: in Chrome, use ⋮ → Add to Home screen so it opens like an app.",
                 new[] { "Done", "Make a new code" }, i => { if (i == 1) { c.Code = Settings.NewCode(); c.Save(); Refresh(); } }));
-            Add("Phone & network", "Phone QR popup", c.PhonePrompt ? "At start, and when the phone disconnects" : "Off", () => { c.PhonePrompt = !c.PhonePrompt; c.Save(); Refresh(); });
+            Add("Phone & network", "Phone QR popup", c.PhonePrompt ? "At start" : "Off", () => { c.PhonePrompt = !c.PhonePrompt; c.Save(); Refresh(); });
             Add("Phone & network", "Wi-Fi settings", wifi == null ? "Checking…" : wifi.Connected ? wifi.Ssid + (wifi.Signal != "" ? "  ·  " + wifi.Signal + " signal" : "") : "Not connected  ·  Wi-Fi or Ethernet", () => F.Push(new WifiScreen(F)));
             Add("Phone & network", "Start with Windows", startup ? "On" : "Off", ToggleStartup);
 
@@ -1240,12 +1260,12 @@ namespace Theater
             var card = new RectangleF(1310, 150, 520, 850);
             Ui.FillRound(g, Ui.Panel, card, 18);
             Ui.Text(g, "Phone remote", Ui.F(30, 2), Ui.Ink, new RectangleF(card.X + 40, card.Y + 34, 440, 44));
-            Ui.Text(g, "Point your phone's camera at the code. It opens the remote, and a pairing code pops up on this screen.", Ui.F(19), Ui.Dim,
+            Ui.Text(g, "Point any phone's camera at the code and it connects right away. To show it from any menu, press the right stick in (R3) or F4.", Ui.F(19), Ui.Dim,
                 new RectangleF(card.X + 40, card.Y + 86, 440, 80), StringAlignment.Near, StringAlignment.Near, true);
 
             // QR code, rendered so every module is a whole number of screen pixels.
             float target = 380;
-            string url = "http://" + F.RemoteUrl + "/";
+            string url = F.PhoneLinkUrl;
             var modules = F.RemoteUrl.Contains(":") ? Qr.Encode(url) : null;
             if (modules != null)
             {
@@ -1477,12 +1497,15 @@ namespace Theater
             bigH += imgH;
             float optH = cols == 2 ? 54 : 62, gap = 10;
             int rowsN = (Options.Length + cols - 1) / cols;
-            float h = 60 + 56 + msgSize.Height + bigH + 36 + rowsN * (optH + gap) + 30;
+            // A long title (a movie's full name) wraps onto a second line instead of being cut off.
+            bool twoLineTitle = Ui.Width(g, Title ?? "", Ui.F(38, 2)) > w - 110;
+            float titleExtra = twoLineTitle ? 50 : 0;
+            float h = 60 + 56 + titleExtra + msgSize.Height + bigH + 36 + rowsN * (optH + gap) + 30;
             var r = new RectangleF((1920 - w) / 2, Math.Max(20, (1080 - h) / 2), w, h);
             Ui.FillRound(g, Ui.Panel, r, 22);
-            Ui.Text(g, Title, Ui.F(38, 2), Ui.Ink, new RectangleF(r.X + 50, r.Y + 44, w - 100, 56));
-            Ui.Text(g, msg, Ui.F(24), Color.FromArgb(200, 204, 214), new RectangleF(r.X + 50, r.Y + 110, w - 100, msgSize.Height + 10), StringAlignment.Near, StringAlignment.Near, true);
-            float y = r.Y + 110 + msgSize.Height + 20;
+            Ui.Text(g, Title, Ui.F(38, 2), Ui.Ink, new RectangleF(r.X + 50, r.Y + 44, w - 100, 56 + titleExtra), StringAlignment.Near, StringAlignment.Near, twoLineTitle);
+            Ui.Text(g, msg, Ui.F(24), Color.FromArgb(200, 204, 214), new RectangleF(r.X + 50, r.Y + 110 + titleExtra, w - 100, msgSize.Height + 10), StringAlignment.Near, StringAlignment.Near, true);
+            float y = r.Y + 110 + titleExtra + msgSize.Height + 20;
             if (Image != null)
             {
                 float ix = r.X + (w - imgW) / 2;
