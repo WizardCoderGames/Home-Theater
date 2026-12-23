@@ -144,12 +144,63 @@ namespace Theater
             Ui.Text(g, AppInfo.Name, Ui.F(18), Color.FromArgb(60, 210, 210, 220), new RectangleF(x, y + 150, w, 30), StringAlignment.Center);
         }
 
+        // ---------- Game Room ----------
+        // Eric's Game Room is the console-style launcher for games and this app. Switching starts it (or brings it to
+        // the front if it's already open), then closes this app. A movie's place is saved as it closes, and Game Room's
+        // Eric's Home Theater tile opens it again.
+
+        public static string GameRoomExe()
+        {
+            try
+            {
+                string dir = null;
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\EricsGameRoom"))
+                    if (k != null) dir = k.GetValue("InstallLocation") as string;
+                if (string.IsNullOrEmpty(dir)) dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Eric's Game Room");
+                string exe = Path.Combine(dir, "EricsGameRoom.exe");
+                return File.Exists(exe) ? exe : null;
+            }
+            catch { return null; }
+        }
+
+        public void SwitchToGameRoom()
+        {
+            string exe = GameRoomExe();
+            if (exe == null)
+            {
+                ShowDialog("Eric's Game Room isn't on this PC",
+                    "Install it with EricsGameRoom-Setup.exe, then come back here to switch. Game Room opens your games, and this app from its Eric's Home Theater tile.",
+                    new[] { "OK" }, i => { });
+                Kick();
+                return;
+            }
+            if (testMode) { ShowToast("Switching to Game Room\u2026", 3); return; }
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                ShowDialog("Couldn't open Eric's Game Room", ex.Message, new[] { "OK" }, i => { });
+                Kick();
+                return;
+            }
+            ShowToast("Switching to Game Room\u2026", 3);
+            Kick();
+            Update();
+            // A moment for Game Room to appear before this window goes away, so the screen doesn't flash the desktop.
+            var t = new Timer { Interval = 1200 };
+            t.Tick += (s, e) => { t.Stop(); t.Dispose(); Close(); };
+            t.Start();
+        }
+
         // ---------- start-up splash ----------
         // A full-screen title card while the app opens: the logo grows in, the name fades up, a thin line fills,
         // then it fades away into the home screen. Any key, button or click skips it.
 
         const double SplashLength = 2.8, SplashFadeAt = 2.2;
         DateTime splashStart = DateTime.MaxValue;   // MaxValue: waiting for the window to show (drawn as the first frame)
+        int splashFrames;
         double splashTestT = -1;   // render test: draw this moment of the splash
         readonly Timer splashTimer = new Timer { Interval = 16 };
 
@@ -167,7 +218,63 @@ namespace Theater
             splashTimer.Start();
         }
 
-        // True when the input only skipped the splash.
+        // The splash's soft glow, computed pixel by pixel into a cached layer: GDI+'s gradient brush took ~40 ms a
+        // frame at 1440p (and stretching a small one up was slower still), which made the splash stutter.
+        System.Drawing.Bitmap glowBmp;
+        int[] glowPx, glowLut = new int[1025];
+        float[] glowCol;
+        string glowKey;
+        void DrawGlow(Graphics g, int W, int H, float cx, float cy, float rx, float ry, Color center)
+        {
+            if (W < 8 || H < 8 || rx < 2 || ry < 2) return;
+            if (glowBmp == null || glowBmp.Width != W || glowBmp.Height != H)
+            {
+                if (glowBmp != null) glowBmp.Dispose();
+                glowBmp = new System.Drawing.Bitmap(W, H, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                glowPx = new int[W * H];
+                glowCol = new float[W];
+                glowKey = null;
+            }
+            int x0 = Math.Max(0, (int)(cx - rx)), x1 = Math.Min(W, (int)Math.Ceiling(cx + rx));
+            int y0 = Math.Max(0, (int)(cy - ry)), y1 = Math.Min(H, (int)Math.Ceiling(cy + ry));
+            if (x1 <= x0 || y1 <= y0) return;
+            string key = string.Join("|", W, H, cx, cy, rx, ry, center.ToArgb());
+            if (key != glowKey)
+            {
+            glowKey = key;
+            // Alpha falls off in a straight line from the middle to the edge, like the gradient brush did.
+            for (int i = 0; i <= 1024; i++)
+            {
+                double a = center.A * (1 - Math.Sqrt(i / 1024.0));
+                int ai = (int)Math.Round(a);
+                glowLut[i] = (ai << 24) | ((center.R * ai / 255) << 16) | ((center.G * ai / 255) << 8) | (center.B * ai / 255);
+            }
+            for (int x = x0; x < x1; x++) { float d = (x + 0.5f - cx) / rx; glowCol[x] = d * d; }
+            for (int y = y0; y < y1; y++)
+            {
+                float dy = (y + 0.5f - cy) / ry, qy = dy * dy;
+                int row = y * W;
+                for (int x = x0; x < x1; x++)
+                {
+                    float q = qy + glowCol[x];
+                    glowPx[row + x] = q < 1 ? glowLut[(int)(q * 1024)] : 0;
+                }
+            }
+            var rect = new Rectangle(0, y0, W, y1 - y0);
+            var data = glowBmp.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            try
+            {
+                for (int y = y0; y < y1; y++)
+                    System.Runtime.InteropServices.Marshal.Copy(glowPx, y * W + x0, data.Scan0 + (y - y0) * data.Stride + x0 * 4, x1 - x0);
+            }
+            finally { glowBmp.UnlockBits(data); }
+            }
+            var cq = g.CompositingQuality;
+            g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
+            g.DrawImage(glowBmp, new Rectangle(x0, y0, x1 - x0, y1 - y0), new Rectangle(x0, y0, x1 - x0, y1 - y0), GraphicsUnit.Pixel);
+            g.CompositingQuality = cq;
+        }
+
         bool SkipSplash()
         {
             if (!SplashActive || splashTestT >= 0) return false;
@@ -188,10 +295,13 @@ namespace Theater
             if (fade <= 0) return;
             var state = g.Save();
             g.ResetTransform();
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.None;
+            var full = new RectangleF(0, 0, size.Width, size.Height);
+            if (fade >= 1) g.Clear(Ui.Bg);
+            else using (var b = new SolidBrush(Color.FromArgb((int)(255 * fade), Ui.Bg))) g.FillRectangle(b, full);
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            var full = new RectangleF(0, 0, size.Width, size.Height);
-            using (var b = new SolidBrush(Color.FromArgb((int)(255 * fade), Ui.Bg))) g.FillRectangle(b, full);
 
             float s = Math.Min(size.Width / 1920f, size.Height / 1080f);
             if (s <= 0) { g.Restore(state); return; }
@@ -199,16 +309,7 @@ namespace Theater
 
             // A soft glow in the theme color behind the logo.
             float glowR = 620 * s * (0.85f + 0.15f * Ease(t / 1.2));
-            using (var path = new System.Drawing.Drawing2D.GraphicsPath())
-            {
-                path.AddEllipse(cx - glowR, cy - 60 * s - glowR * 0.75f, glowR * 2, glowR * 1.5f);
-                using (var pb = new System.Drawing.Drawing2D.PathGradientBrush(path))
-                {
-                    pb.CenterColor = Color.FromArgb((int)(60 * fade * Ease(t / 0.8)), Ui.Accent);
-                    pb.SurroundColors = new[] { Color.FromArgb(0, Ui.Accent) };
-                    g.FillPath(pb, path);
-                }
-            }
+            DrawGlow(g, size.Width, size.Height, cx, cy - 60 * s, glowR, glowR * 0.75f, Color.FromArgb((int)(60 * fade * Ease(t / 0.8)), Ui.Accent));
 
             g.TranslateTransform(cx, cy);
             g.ScaleTransform(s, s);

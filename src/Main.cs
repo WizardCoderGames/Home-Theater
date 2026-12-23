@@ -172,7 +172,9 @@ namespace Theater
             pad.ConnectionChanged = OnControllerChanged;
             // Controllers are always watched (plugged in / unplugged), but their buttons only work while this app is in front.
             padTimer.Tick += (s, e) => pad.Poll(PadAllowed());
-            discTimer.Tick += (s, e) => { PollDiscs(); PollUsb(); };
+            // Drive checks pause during a movie: asking a disc drive or a sleeping hard drive if it's ready can make
+            // playback hitch. Plugging in or out still shows up right away through WM_DEVICECHANGE.
+            discTimer.Tick += (s, e) => { if (Player.Active) return; PollDiscs(); PollUsb(); };
             Load += (s, e) => ApplyDisplayMode();
             Shown += (s, e) =>
             {
@@ -335,10 +337,11 @@ namespace Theater
                 Player.ScreenChanged();
 
             const int WM_DEVICECHANGE = 0x219, DBT_DEVICEARRIVAL = 0x8000, DBT_DEVICEREMOVECOMPLETE = 0x8004, DBT_DEVTYP_VOLUME = 2;
+            if (m.Msg == WM_DEVICECHANGE && pad != null) pad.DevicesChanged();
             if (m.Msg != WM_DEVICECHANGE || m.LParam == IntPtr.Zero) return;
             long ev = m.WParam.ToInt64();
             if ((ev == DBT_DEVICEARRIVAL || ev == DBT_DEVICEREMOVECOMPLETE) && Marshal.ReadInt32(m.LParam, 4) == DBT_DEVTYP_VOLUME)
-                BeginInvoke((Action)PollUsb);
+                BeginInvoke((Action)(() => { PollUsb(); PollDiscs(); }));   // a USB drive, or a disc put in or taken out
         }
 
         void PollDiscs()
@@ -517,6 +520,8 @@ namespace Theater
 
         // Buttons work while this app (or its movie overlay) is in front, or while the desktop has the focus with
         // this app's window showing (e.g. another app or Windows startup opened it without giving it the focus).
+        static readonly uint myPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+
         bool PadAllowed()
         {
             var a = Form.ActiveForm;
@@ -526,7 +531,7 @@ namespace Theater
             if (fg == IntPtr.Zero) return true;
             uint pid;
             GetWindowThreadProcessId(fg, out pid);
-            if (pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id) return true;
+            if (pid == myPid) return true;
             var cls = new System.Text.StringBuilder(64);
             GetClassName(fg, cls, cls.Capacity);
             string c = cls.ToString();
@@ -720,11 +725,12 @@ namespace Theater
 
         public void AskExit()
         {
-            ShowDialog("Exit " + AppInfo.Name + "?", "", new[] { "Stay", "Restart the PC", "Shut down the PC", "Exit to desktop" }, i =>
+            ShowDialog("Exit " + AppInfo.Name + "?", "", new[] { "Stay", "Switch to Game Room", "Restart the PC", "Shut down the PC", "Exit to desktop" }, i =>
             {
-                if (i == 1) ConfirmPower(true);
-                else if (i == 2) ConfirmPower(false);
-                else if (i == 3) Close();
+                if (i == 1) SwitchToGameRoom();
+                else if (i == 2) ConfirmPower(true);
+                else if (i == 3) ConfirmPower(false);
+                else if (i == 4) Close();
             });
         }
 
@@ -1215,6 +1221,9 @@ namespace Theater
             if (scale <= 0) return;
             ox = (ClientSize.Width - 1920 * scale) / 2;
             oy = (ClientSize.Height - 1080 * scale) / 2;
+            // While the splash covers everything, the home screen underneath is drawn only now and then (that's
+            // what asks for its pictures, so they're ready when the splash fades).
+            if (SplashActive && SplashT < SplashFadeAt && (splashFrames++ % 8) != 0) { DrawSplash(g, ClientSize); return; }
             g.TranslateTransform(ox, oy);
             g.ScaleTransform(scale, scale);
             g.SmoothingMode = SmoothingMode.AntiAlias;

@@ -120,14 +120,17 @@ namespace Theater
         volatile bool scanBusy;
         volatile ScanResult scanDone;
 
-        ScanResult DoScan(bool[] knownOn, ushort[] knownVid)
+        ScanResult DoScan(bool[] knownOn, ushort[] knownVid, bool reloadConfig)
         {
             var r = new ScanResult();
             XInputState s;
             for (int i = 0; i < 4; i++) r.X[i] = ReadX(i, out s);
             for (int id = 0; id < MaxJoy; id++) r.Joys[id] = new Joy();
             if (winmmMissing) return r;
-            try { joyConfigChanged(0); } catch { winmmMissing = true; return r; }
+            // Asking Windows to reload the joystick list is heavy and disturbs other programs reading controllers
+            // (like a game being played), so it only happens when a device was plugged in or removed, or once a minute.
+            if (reloadConfig)
+                try { joyConfigChanged(0); } catch { winmmMissing = true; return r; }
             for (int id = 0; id < MaxJoy; id++)
             {
                 var jj = r.Joys[id];
@@ -152,16 +155,24 @@ namespace Theater
             return r;
         }
 
+        volatile bool configDirty = true;
+        DateTime nextConfig = DateTime.MinValue;
+
+        /// <summary>The window got WM_DEVICECHANGE: something was plugged in or removed. Look again right away.</summary>
+        public void DevicesChanged() { configDirty = true; nextScan = DateTime.MinValue; }
+
         void StartScan()
         {
             if (scanBusy) return;
             scanBusy = true;
+            bool reload = configDirty || DateTime.Now >= nextConfig;
+            if (reload) { configDirty = false; nextConfig = DateTime.Now.AddSeconds(60); }
             var on = new bool[MaxJoy];
             var vid = new ushort[MaxJoy];
             for (int i = 0; i < MaxJoy; i++) { on[i] = joys[i].On; vid[i] = joys[i].Vid; }
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
-                try { scanDone = DoScan(on, vid); }
+                try { scanDone = DoScan(on, vid, reload); }
                 catch { }
                 finally { scanBusy = false; }
             });
@@ -200,7 +211,7 @@ namespace Theater
             var on = new bool[MaxJoy];
             var vid = new ushort[MaxJoy];
             for (int i = 0; i < MaxJoy; i++) { on[i] = joys[i].On; vid[i] = joys[i].Vid; }
-            ApplyScan(DoScan(on, vid));
+            ApplyScan(DoScan(on, vid, true));
         }
 
         static bool UseJoy(Joy j, int xCount)
@@ -219,7 +230,7 @@ namespace Theater
             if (DateTime.Now >= nextScan)
             {
                 StartScan();
-                nextScan = DateTime.Now.AddSeconds(2);
+                nextScan = DateTime.Now.AddSeconds(acceptInput ? 2 : 6);   // slower while another app is in front
             }
 
             ushort buttons = 0;

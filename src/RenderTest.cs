@@ -127,6 +127,13 @@ namespace Theater
                 f.GoHome();
                 foreach (var st in new[] { 0.3, 0.9, 1.8, 2.5 }) { f.splashTestT = st; shot("25_splash_" + st.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture).Replace(".", "_")); }
                 f.splashTestT = -1;
+                log.Add("game room exe: " + (GameRoomExe() ?? "none"));
+                f.GoHome(); f.Route(Act.Up); f.Route(Act.Up); f.Route(Act.Up); f.Route(Act.Up);
+                for (int i = 0; i < 4; i++) f.Route(Act.Right);
+                shot("26_gameroom_pill");
+                f.SwitchToGameRoom(); log.Add("switch (test): " + (f.toast ?? "no toast")); f.toast = null;
+                f.AskExit(); shot("27_exit_menu"); f.dialog = null;
+                f.GoHome();
                 log.Add("phone link: " + f.PhoneLinkUrl);
                 f.TogglePhoneCode(); log.Add("R3 on menus: " + (f.dialog != null ? f.dialog.Title : "toast")); f.dialog = null; f.toast = null;
                 f.Push(new SettingsScreen(f)); for (int i = 0; i < 30; i++) f.Route(Act.Down); shot("24_settings_phone"); f.GoHome();

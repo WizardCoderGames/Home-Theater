@@ -353,7 +353,7 @@ namespace Theater
         {
             Ui.Text(g, Ui.Clock(), Ui.F(32, 3), Ui.Ink, new RectangleF(1340, 34, 500, 44), StringAlignment.Far);
             string remote = F.RemoteUrl == "" ? "Phone remote: no network" : "Phone remote  " + F.RemoteUrl;
-            Ui.Text(g, remote + "   ·   Code " + F.Cfg.Code, Ui.F(17), Ui.Dim, new RectangleF(940, 80, 900, 26), StringAlignment.Far);
+            Ui.Text(g, remote + "   ·   Code " + F.Cfg.Code, Ui.F(17), Ui.Dim, new RectangleF(940, 90, 900, 26), StringAlignment.Far);   // below the home buttons, which reach y 86
         }
     }
 
@@ -369,8 +369,8 @@ namespace Theater
     class HomeScreen : Screen
     {
         const float CW = 300, CH = 169, GAP = 26, MX = 80, ROWS_TOP = 628, ROW_H = 300;
-        static readonly string[] Pills = { "Search", "Genres", "All Movies", "Surprise me", "Settings" };
-        static readonly string[] PillIcons = { "\uE721", "\uE8FD", "\uE8B2", "\uE8B1", "\uE713" };
+        static readonly string[] Pills = { "Search", "Genres", "All Movies", "Surprise me", "Game Room", "Settings" };
+        static readonly string[] PillIcons = { "\uE721", "\uE8FD", "\uE8B2", "\uE8B1", "\uE7FC", "\uE713" };
 
         readonly List<Row> rows = new List<Row>();
         int row, pill;
@@ -517,9 +517,9 @@ namespace Theater
             float x = 136 + Ui.Width(g, AppInfo.Name, Ui.F(32, 2)) + 44;
             for (int i = 0; i < Pills.Length; i++)
             {
-                float w = Ui.Width(g, Pills[i], Ui.F(20, 1)) + 78;
+                float w = Ui.Width(g, Pills[i], Ui.F(20, 1)) + 70;
                 rects[i] = new RectangleF(x, 38, w, 48);
-                x += w + 14;
+                x += w + 10;
             }
             pillRects = rects;
             return rects;
@@ -749,6 +749,7 @@ namespace Theater
             else if (i == 1) F.Push(new GridScreen(F, "Genres", F.GenreItems()));
             else if (i == 2) F.Push(new GridScreen(F, "All Movies", F.Lib.Items));
             else if (i == 3) F.SurpriseMe();
+            else if (i == 4) F.SwitchToGameRoom();
             else F.Push(new SettingsScreen(F));
         }
 
@@ -1088,6 +1089,7 @@ namespace Theater
             Add("Phone & network", "Wi-Fi settings", wifi == null ? "Checking…" : wifi.Connected ? wifi.Ssid + (wifi.Signal != "" ? "  ·  " + wifi.Signal + " signal" : "") : "Not connected  ·  Wi-Fi or Ethernet", () => F.Push(new WifiScreen(F)));
             Add("Phone & network", "Start with Windows", startup ? "On" : "Off", ToggleStartup);
 
+            Add("System", "Switch to Game Room", TheaterForm.GameRoomExe() != null ? "Your games, console-style" : "Not installed on this PC", F.SwitchToGameRoom);
             Add("System", "System info", "CPU, graphics, memory and usage", () => F.Push(new InfoScreen(F)));
             Add("System", "Check for updates", "Version " + Updater.Current + "  \u00B7  " + F.UpdateStatus, () => F.CheckForUpdates(true));
             Add("System", "Automatic updates", F.Cfg.AutoUpdate ? "On" : "Off", () => { F.ToggleAutoUpdate(); Refresh(); });
